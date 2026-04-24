@@ -245,6 +245,12 @@ func (c *Client) keyToStoragePath(key string) (string, error) {
 	return key[len(prefix):], nil
 }
 
+// KeyToPath returns the relative object path (the string you pass to [Client.Put]) for a full object
+// key. It is the inverse of the key returned from Put when the key is under this client's [Config.AppName].
+func (c *Client) KeyToPath(key string) (string, error) {
+	return c.keyToStoragePath(key)
+}
+
 func applyPresignHeaders(h http.Header, from map[string]string) {
 	for k, v := range from {
 		if k == "" {
@@ -264,13 +270,22 @@ func (c *Client) Put(ctx context.Context, path, contentType string, body io.Read
 	if c.local {
 		return c.putLocal(ctx, path, contentType, body)
 	}
+	// S3/R2 wymagają Content-Length na PUT; strumień bez długości daje chunked encoding → 411 MissingContentLength.
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return "", "", fmt.Errorf("objstore: read upload body: %w", err)
+	}
 	ps, err := c.presignPut(ctx, path, contentType)
 	if err != nil {
 		return "", "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, ps.Method, ps.URL, body)
+	req, err := http.NewRequestWithContext(ctx, ps.Method, ps.URL, bytes.NewReader(data))
 	if err != nil {
 		return "", "", err
+	}
+	req.ContentLength = int64(len(data))
+	req.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
 	}
 	applyPresignHeaders(req.Header, ps.Headers)
 	if req.Header.Get("Content-Type") == "" {
@@ -290,11 +305,16 @@ func (c *Client) Put(ctx context.Context, path, contentType string, body io.Read
 	return ps.Key, c.PublicURL(ps.Key), nil
 }
 
-// Delete requests a presigned delete and executes it against object storage.
+// Delete removes the object. The key must be the full object key, same as for [Client.Get] and as
+// returned from [Client.Put] (e.g. myapp/public/photo.jpg). To turn a key into a Put path, use [Client.KeyToPath].
 // In local mode it removes the file under [Config.LocalRoot].
-func (c *Client) Delete(ctx context.Context, path string) error {
+func (c *Client) Delete(ctx context.Context, key string) error {
 	if c.local {
-		return c.deleteLocal(ctx, path)
+		return c.deleteLocal(ctx, key)
+	}
+	path, err := c.keyToStoragePath(key)
+	if err != nil {
+		return err
 	}
 	ps, err := c.presignDelete(ctx, path)
 	if err != nil {

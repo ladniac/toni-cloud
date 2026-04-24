@@ -75,14 +75,10 @@ func (c *Client) putLocal(ctx context.Context, path, contentType string, body io
 	return key, c.PublicURL(key), nil
 }
 
-func (c *Client) deleteLocal(ctx context.Context, path string) error {
+func (c *Client) deleteLocal(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateRelativePath(path); err != nil {
-		return err
-	}
-	key := c.localKeyForPath(path)
 	dest, err := c.localObjectPath(key)
 	if err != nil {
 		return err

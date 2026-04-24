@@ -90,6 +90,14 @@ func TestDelete_presignThenDelete(t *testing.T) {
 		if r.URL.Path != "/v1/objstore/public/presign-delete" {
 			t.Errorf("sdk path %q", r.URL.Path)
 		}
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode presign-delete body: %v", err)
+		} else if body.Path != "public/gallery/a.jpg" {
+			t.Errorf("presign-delete path %q, want public/gallery/a.jpg", body.Path)
+		}
 		_ = json.NewEncoder(w).Encode(presignResponse{
 			URL:    objectSrv.URL + "/object",
 			Method: http.MethodDelete,
@@ -110,7 +118,7 @@ func TestDelete_presignThenDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Delete(context.Background(), "public/gallery/a.jpg"); err != nil {
+	if err := c.Delete(context.Background(), "myapp/public/gallery/a.jpg"); err != nil {
 		t.Fatal(err)
 	}
 	if !deleteHit {
@@ -159,6 +167,24 @@ func TestValidateRelativePath(t *testing.T) {
 	}
 	if err := validateRelativePath("public/a.jpg"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestKeyToPath(t *testing.T) {
+	t.Parallel()
+	c, err := New(Config{AppName: "myapp", Secret: "s", SDKURL: "http://127.0.0.1:1", PublicBaseURL: "https://x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.KeyToPath("myapp/public/gallery/a.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p != "public/gallery/a.jpg" {
+		t.Fatalf("path %q", p)
+	}
+	if _, err := c.KeyToPath("otherapp/public/gallery/a.jpg"); err == nil {
+		t.Fatal("wrong app prefix: want error")
 	}
 }
 
@@ -219,6 +245,12 @@ func TestLocalPrivatePutGetDelete(t *testing.T) {
 	if string(got) != "secret" {
 		t.Fatalf("get %q", got)
 	}
+	if err := c.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(ctx, key); err == nil {
+		t.Fatal("want error after delete")
+	}
 }
 
 func TestLocalPutGetDelete(t *testing.T) {
@@ -251,7 +283,7 @@ func TestLocalPutGetDelete(t *testing.T) {
 	if string(got) != "payload" {
 		t.Fatalf("get %q", got)
 	}
-	if err := c.Delete(ctx, "public/x.bin"); err != nil {
+	if err := c.Delete(ctx, key); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Get(ctx, key); err == nil {
