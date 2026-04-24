@@ -14,12 +14,12 @@ Server-side client: presign against the Toni SDK, then direct upload/delete to o
 | `TONI_PUBLIC_STORAGE_BASE_URL` in env | usually **required** (public read) | **optional** (empty is OK) |
 | `Put` second return | public URL | always `""` |
 | `PublicURL(key)` | `base` + `key` | `""` |
-| `Get` | HTTP GET to public URL | `POST …/v1/storage/private/presign-get` then request to the object |
-| SDK paths (pattern) | `…/v1/storage/public/presign-put` (and delete) | `…/v1/storage/private/presign-put` (and delete, get) |
+| `Get` / `GetWithOptions` | HTTP GET to public URL | `POST …/v1/objstore/private/presign-get` (optional `GetOptions.PresignTTL` → `ttl_seconds`) then GET the object |
+| SDK paths (pattern) | `…/v1/objstore/public/presign-put` (and delete) | `…/v1/objstore/private/presign-put` (and delete, get) |
 
 **Rule:** all presign calls run on the **app backend** only, not in the browser.
 
-**Local:** `TONI_ENV=local` requires **`Public`**; root directory `TONI_LOCAL_STORAGE_DIR` or `.storage`.
+**Local:** `TONI_ENV=local` only; files under `.toni-obj-storage/public` or `…/private` (or `TONI_LOCAL_STORAGE_DIR`). `Public` and `Private` are both supported.
 
 ---
 
@@ -68,17 +68,25 @@ client, err := objstore.New(objstore.Config{
 ```
 
 ```go
+// import "time"
 key, _, err := client.Put(ctx, "private/docs/scan.pdf", "application/pdf", r) // publicURL = ""
 _ = client.PublicURL(key) // ""
-b, err := client.Get(ctx, key) // backend-only read path
+ttl := 30 * time.Minute
+opts := objstore.GetOptions{PresignTTL: &ttl}
+b, err := client.GetWithOptions(ctx, key, opts)
+pres, err := client.PresignGet(ctx, key, opts) // pres.URL for redirects without server-side read
+_ = b
+_ = pres
 err = client.Delete(ctx, "private/docs/scan.pdf")
 ```
+
+`GetOptions.PresignTTL` must be in `(0, objstore.MaxPresignGetTTL]` (7 days). Omitted: SDK default presign lifetime.
 
 ---
 
 ## Local filesystem
 
-`TONI_ENV=local` and `NewFromEnv(Public)` (plus `TONI_APP_NAME` and `TONI_PUBLIC_STORAGE_BASE_URL`). `Private` with local is rejected at init.
+`TONI_ENV=local` — other Toni env vars are optional; defaults: app name `local`, public base `http://127.0.0.1` when `Public`.
 
 ```go
 c, err := objstore.NewFromEnv(objstore.Public)

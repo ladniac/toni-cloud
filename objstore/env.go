@@ -11,15 +11,11 @@ func NewFromEnv(access Access) (*Client, error) {
 	if access != Public && access != Private {
 		return nil, fmt.Errorf("objstore: NewFromEnv: pass objstore.Public or objstore.Private")
 	}
-	app := strings.TrimSpace(os.Getenv("TONI_APP_NAME"))
-	if app == "" {
-		return nil, envMissing("TONI_APP_NAME")
-	}
 	env := strings.TrimSpace(os.Getenv("TONI_ENV"))
 	local := isLocalEnv(env)
-
-	if local && access == Private {
-		return nil, fmt.Errorf("objstore: cannot use objstore.Private with TONI_ENV=local; use objstore.Public for local dev")
+	app := strings.TrimSpace(os.Getenv("TONI_APP_NAME"))
+	if app == "" && !local {
+		return nil, envMissing("TONI_APP_NAME")
 	}
 
 	var secret, sdk string
@@ -38,7 +34,7 @@ func NewFromEnv(access Access) (*Client, error) {
 	}
 
 	pub := strings.TrimSpace(os.Getenv("TONI_PUBLIC_STORAGE_BASE_URL"))
-	needPublicBase := local || (!local && access == Public)
+	needPublicBase := !local && access == Public
 	if needPublicBase && pub == "" {
 		return nil, envMissing("TONI_PUBLIC_STORAGE_BASE_URL")
 	}

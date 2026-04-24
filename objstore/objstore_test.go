@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPut_presignThenUpload(t *testing.T) {
@@ -29,7 +30,7 @@ func TestPut_presignThenUpload(t *testing.T) {
 	t.Cleanup(objectSrv.Close)
 
 	sdkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/storage/public/presign-put" {
+		if r.URL.Path != "/v1/objstore/public/presign-put" {
 			t.Errorf("sdk path %q", r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(presignResponse{
@@ -86,7 +87,7 @@ func TestDelete_presignThenDelete(t *testing.T) {
 	t.Cleanup(objectSrv.Close)
 
 	sdkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/storage/public/presign-delete" {
+		if r.URL.Path != "/v1/objstore/public/presign-delete" {
 			t.Errorf("sdk path %q", r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(presignResponse{
@@ -188,6 +189,38 @@ func TestNewFromEnv(t *testing.T) {
 	}
 }
 
+func TestLocalPrivatePutGetDelete(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	c, err := New(Config{
+		AppName:   "myapp",
+		Env:       "local",
+		Access:    Private,
+		LocalRoot: root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	key, pub, err := c.Put(ctx, "private/x.bin", "application/octet-stream", strings.NewReader("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pub != "" {
+		t.Fatalf("publicURL %q want empty for private", pub)
+	}
+	if c.PublicURL(key) != "" {
+		t.Fatal("PublicURL should be empty for local private")
+	}
+	got, err := c.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "secret" {
+		t.Fatalf("get %q", got)
+	}
+}
+
 func TestLocalPutGetDelete(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -227,9 +260,8 @@ func TestLocalPutGetDelete(t *testing.T) {
 }
 
 func TestNewFromEnv_localSkipsSDKSecrets(t *testing.T) {
-	t.Setenv("TONI_APP_NAME", "app")
 	t.Setenv("TONI_ENV", "local")
-	t.Setenv("TONI_PUBLIC_STORAGE_BASE_URL", "http://127.0.0.1:9/pub")
+	// TONI_APP_NAME, TONI_SECRET, TONI_SDK_URL, TONI_PUBLIC_STORAGE_BASE_URL optional for local
 	t.Setenv("TONI_LOCAL_STORAGE_DIR", t.TempDir())
 
 	c, err := NewFromEnv(Public)
@@ -241,6 +273,33 @@ func TestNewFromEnv_localSkipsSDKSecrets(t *testing.T) {
 	}
 	if c.sdk != nil {
 		t.Fatal("expected no SDK URL in local mode")
+	}
+	if c.cfg.AppName != "local" {
+		t.Fatalf("AppName %q, want default local", c.cfg.AppName)
+	}
+}
+
+func TestNewFromEnv_localOnlyToniEnv(t *testing.T) {
+	for _, k := range []string{
+		"TONI_APP_NAME", "TONI_SECRET", "TONI_SDK_URL",
+		"TONI_PUBLIC_STORAGE_BASE_URL", "TONI_LOCAL_STORAGE_DIR",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("TONI_ENV", "local")
+
+	c, err := NewFromEnv(Public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.local {
+		t.Fatal("expected local")
+	}
+	if c.localRoot == "" {
+		t.Fatal("expected localRoot")
+	}
+	if c.public != "http://127.0.0.1" {
+		t.Fatalf("default public base %q", c.public)
 	}
 }
 
@@ -256,7 +315,7 @@ func TestGet_privatePresignGet(t *testing.T) {
 	t.Cleanup(objectSrv.Close)
 
 	sdkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/storage/private/presign-get" {
+		if r.URL.Path != "/v1/objstore/private/presign-get" {
 			t.Errorf("presign path %q", r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(presignResponse{
@@ -323,5 +382,86 @@ func TestPut_privateReturnsNoPublicURL(t *testing.T) {
 	}
 	if pub != "" {
 		t.Fatalf("public URL should be empty for private, got %q", pub)
+	}
+}
+
+func TestGetWithOptions_presignTTLInRequestBody(t *testing.T) {
+	t.Parallel()
+	var got struct {
+		Path       string `json:"path"`
+		TTLSeconds *int   `json:"ttl_seconds,omitempty"`
+	}
+	objectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(objectSrv.Close)
+
+	sdkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(presignResponse{
+			URL:    objectSrv.URL + "/o",
+			Method: http.MethodGet,
+			Key:    "myapp/public/a.jpg",
+		})
+	}))
+	t.Cleanup(sdkSrv.Close)
+
+	c, err := New(Config{AppName: "myapp", Secret: "s", SDKURL: sdkSrv.URL, Access: Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ttl := time.Hour
+	_, err = c.GetWithOptions(context.Background(), "myapp/public/a.jpg", GetOptions{PresignTTL: &ttl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Path != "public/a.jpg" {
+		t.Fatalf("path %q", got.Path)
+	}
+	if got.TTLSeconds == nil || *got.TTLSeconds != 3600 {
+		t.Fatalf("ttl_seconds %+v", got.TTLSeconds)
+	}
+}
+
+func TestGetWithOptions_rejectsInvalidPresignTTL(t *testing.T) {
+	t.Parallel()
+	c, err := New(Config{AppName: "x", Secret: "s", SDKURL: "http://127.0.0.1:1", Access: Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neg := -time.Minute
+	_, err = c.GetWithOptions(context.Background(), "x/k", GetOptions{PresignTTL: &neg})
+	if err == nil {
+		t.Fatal("want error for negative ttl")
+	}
+	tooLong := MaxPresignGetTTL + time.Second
+	_, err = c.GetWithOptions(context.Background(), "x/k", GetOptions{PresignTTL: &tooLong})
+	if err == nil {
+		t.Fatal("want error for ttl > max")
+	}
+}
+
+func TestPresignGet_noDownload(t *testing.T) {
+	t.Parallel()
+	sdkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(presignResponse{
+			URL:    "https://example.com/signed",
+			Method: http.MethodGet,
+			Key:    "app/private/f.pdf",
+		})
+	}))
+	t.Cleanup(sdkSrv.Close)
+	c, err := New(Config{AppName: "app", Secret: "s", SDKURL: sdkSrv.URL, Access: Private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.PresignGet(context.Background(), "app/private/f.pdf", GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.URL != "https://example.com/signed" || res.Key != "app/private/f.pdf" {
+		t.Fatalf("res %+v", res)
 	}
 }

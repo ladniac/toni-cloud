@@ -9,6 +9,6 @@ const (
 	Public Access = iota
 	// Private uses presigned GET to the object store; [Client.Put] returns an empty "public"
 	// string (no stable unauthenticated URL); [Client.Get] calls presign-get then downloads.
-	// Incompatible with TONI_ENV=local — use [Public] for local dev.
+	// With TONI_ENV=local, [Client.Get] / Put / Delete use .toni-obj-storage/private on disk.
 	Private
 )
